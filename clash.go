@@ -304,6 +304,9 @@ func buildClashYAML(nodes []*Node) string {
 			"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
 			"IP-CIDR,::1/128,DIRECT,no-resolve",
 			"DOMAIN-SUFFIX,local,DIRECT",
+			// 国内 IP 直连（参考 NoMoreWalls 的分流思路）：国内站不绕节点，
+			// 更快也省节点流量；mihomo 内核自带 GeoIP 库。
+			"GEOIP,CN,DIRECT",
 			"MATCH,🚀 节点选择",
 		},
 	}

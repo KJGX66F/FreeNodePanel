@@ -67,6 +67,10 @@ var extSources = []extSource{
 		"https://raw.githubusercontent.com/shaoyouvip/free/main/mihomo.yaml",
 		"https://cdn.jsdelivr.net/gh/shaoyouvip/free@main/mihomo.yaml",
 		"https://wget.la/https://raw.githubusercontent.com/shaoyouvip/free/main/mihomo.yaml", true},
+	{"nomorewalls", "NoMoreWalls",
+		"https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/list.txt",
+		"https://cdn.jsdelivr.net/gh/peasoft/NoMoreWalls@master/list.txt",
+		"https://wget.la/https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/list.txt", false},
 }
 
 const (
