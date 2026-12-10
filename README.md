@@ -20,7 +20,7 @@
 - **每次启动自动更新**：内置源全部重新拉取 + 测活；后台运行时每 3 小时再自动刷新一轮
 - **多源聚合**：
   - 免费公益节点池：Xray ×4 / Clash.Meta ×6 / Hysteria v1 ×4 / Hysteria2 ×4，共 18 个槽位（双链路：主站 + 镜像）
-  - 外部公共源 ×10：ermaozi（可达名单）、cbusifabcap、LeilaoMi真测、ALIILAPRO、Au1rxx 节点池、end-gfw、ChromeGo/EdgeGo、FreeNodeBiz、ripaojiedian、周润发公益（GitHub raw → jsDelivr → 国内镜像三链路自动切换；Au1rxx、ChromeGo/EdgeGo、周润发公益是 Clash YAML 订阅，内置解析器翻译成节点后走同一套管线）
+  - 外部公共源 ×18：ermaozi（可达名单）、cbusifabcap、LeilaoMi真测、ALIILAPRO、Au1rxx 节点池、end-gfw、ChromeGo/EdgeGo、FreeNodeBiz、ripaojiedian、周润发公益、NoMoreWalls、Pawdroid、free18、snakem982、zhuhaiuk、haiwanai、passionsu-su、sunmiao4458（GitHub raw → jsDelivr → 国内镜像三链路自动切换；Au1rxx、ChromeGo/EdgeGo、周润发公益、sunmiao4458 是 Clash YAML 订阅，内置解析器翻译成节点后走同一套管线）
   - **自定义源**：面板里粘贴订阅地址或链接列表即可添加，重启不丢失，和内置源走同一套测活合并流程
 - **真握手测活**：TCP 系协议（vmess / vless / trojan / ss）逐个做连接 + TLS 握手（ws 还要求 101 升级成功）才保留；Hysteria 系走 UDP 无法握手测活，按上限收录后交给客户端的自动选择组
 - **一份订阅，两种格式**：按客户端 User-Agent 自动分流——v2rayN 拿到 base64 链接列表，Clash / mihomo 拿到 YAML 配置（已通过 mihomo 官方内核校验）
@@ -135,6 +135,14 @@ FNP_NO_BROWSER=1 FNP_LISTEN=0.0.0.0:8765 ./FreeNodePanel-linux-amd64
 - **[freenode.biz](https://freenode.biz)** —— 外部源 FreeNodeBiz，精选节点接口
 - **[ripaojiedian/freenode](https://github.com/ripaojiedian/freenode)** —— 外部源，永久免费节点订阅
 - **[shaoyouvip/free](https://github.com/shaoyouvip/free)** —— 外部源周润发公益（Clash YAML 格式）
+- **[peasoft/NoMoreWalls](https://github.com/peasoft/NoMoreWalls)** —— 外部源 NoMoreWalls
+- **[Pawdroid/Free-servers](https://github.com/Pawdroid/Free-servers)** —— 外部源，每 6 小时更新
+- **[free18/v2ray](https://github.com/free18/v2ray)** —— 外部源，每日更新
+- **[snakem982/proxypool](https://github.com/snakem982/proxypool)** —— 外部源，经典节点池
+- **[zhuhaiuk/free-nodes](https://github.com/zhuhaiuk/free-nodes)** —— 外部源，每小时更新
+- **[haiwanai/free-nodes](https://github.com/haiwanai/free-nodes)** —— 外部源，每日连通性体检
+- **[passionsu-su/free-nodes](https://github.com/passionsu-su/free-nodes)** —— 外部源，带二次复测筛选
+- **[sunmiao4458/free-proxy-airport](https://github.com/sunmiao4458/free-proxy-airport)** —— 外部源，每 30 分钟测速更新（Clash YAML 格式）
 
 界面与流程的灵感来自 [AndyWork952/chromego-panel](https://github.com/AndyWork952/chromego-panel)，本项目与其无代码隶属关系。
 

@@ -71,6 +71,37 @@ var extSources = []extSource{
 		"https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/list.txt",
 		"https://cdn.jsdelivr.net/gh/peasoft/NoMoreWalls@master/list.txt",
 		"https://wget.la/https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/list.txt", false},
+	// 以下 7 个是 2026-12-10 补入的公共节点库（与 ermaozi、Au1rxx、
+	// ripaojiedian 同批核对）：文本/base64 订阅走 extractLinks，
+	// sunmiao4458 只有 Clash YAML，走 YAML 解析器。
+	{"pawdroid", "Pawdroid",
+		"https://raw.githubusercontent.com/Pawdroid/Free-servers/main/sub",
+		"https://cdn.jsdelivr.net/gh/Pawdroid/Free-servers@main/sub",
+		"https://wget.la/https://raw.githubusercontent.com/Pawdroid/Free-servers/main/sub", false},
+	{"free18", "free18",
+		"https://raw.githubusercontent.com/free18/v2ray/main/v.txt",
+		"https://cdn.jsdelivr.net/gh/free18/v2ray@main/v.txt",
+		"https://wget.la/https://raw.githubusercontent.com/free18/v2ray/main/v.txt", false},
+	{"snakem982", "snakem982",
+		"https://raw.githubusercontent.com/snakem982/proxypool/main/source/v2ray-2.txt",
+		"https://cdn.jsdelivr.net/gh/snakem982/proxypool@main/source/v2ray-2.txt",
+		"https://wget.la/https://raw.githubusercontent.com/snakem982/proxypool/main/source/v2ray-2.txt", false},
+	{"zhuhaiuk", "zhuhaiuk",
+		"https://raw.githubusercontent.com/zhuhaiuk/free-nodes/main/nodes.txt",
+		"https://cdn.jsdelivr.net/gh/zhuhaiuk/free-nodes@main/nodes.txt",
+		"https://wget.la/https://raw.githubusercontent.com/zhuhaiuk/free-nodes/main/nodes.txt", false},
+	{"haiwanai", "haiwanai",
+		"https://raw.githubusercontent.com/haiwanai/free-nodes/main/sub.txt",
+		"https://cdn.jsdelivr.net/gh/haiwanai/free-nodes@main/sub.txt",
+		"https://wget.la/https://raw.githubusercontent.com/haiwanai/free-nodes/main/sub.txt", false},
+	{"passionsu", "passionsu-su",
+		"https://raw.githubusercontent.com/passionsu-su/free-nodes/main/v2ray/all.txt",
+		"https://cdn.jsdelivr.net/gh/passionsu-su/free-nodes@main/v2ray/all.txt",
+		"https://wget.la/https://raw.githubusercontent.com/passionsu-su/free-nodes/main/v2ray/all.txt", false},
+	{"sunmiao", "sunmiao4458",
+		"https://raw.githubusercontent.com/sunmiao4458/free-proxy-airport/main/output/clash.yaml",
+		"https://cdn.jsdelivr.net/gh/sunmiao4458/free-proxy-airport@main/output/clash.yaml",
+		"https://wget.la/https://raw.githubusercontent.com/sunmiao4458/free-proxy-airport/main/output/clash.yaml", true},
 }
 
 const (
