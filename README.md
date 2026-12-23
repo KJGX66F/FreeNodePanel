@@ -180,3 +180,7 @@ FNP_NO_BROWSER=1 FNP_LISTEN=0.0.0.0:8765 ./FreeNodePanel-linux-amd64
 本项目采用 [FreeNodePanel 非商业使用许可证](LICENSE)：**免费开源，仅供学习、研究与个人测试，严禁任何商业用途**——包括收费分发、捆绑/预装进收费产品或营利服务、集成进商业解决方案、以及收费提供部署/托管/运维服务。非商业再分发须保留许可证全文与本限制。
 
 节点数据的权利归各数据来源项目所有，与本许可证无关。
+
+## ⭐ Star History
+
+[![Star History Chart](https://api.star-history.com/svg?repos=KJGX66F/FreeNodePanel&type=Date)](https://star-history.com/#KJGX66F/FreeNodePanel&Date)
