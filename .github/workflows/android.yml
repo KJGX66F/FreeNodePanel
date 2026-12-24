@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write   # 创建 Release 所必需
+  contents: write
 
 jobs:
   build:
