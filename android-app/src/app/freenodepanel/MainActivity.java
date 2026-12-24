@@ -90,7 +90,15 @@ public class MainActivity extends Activity {
 
     // ---------------- 启动流程 ----------------
 
-    
+    private int findAvailablePort() throws IOException {
+    for (int port = 1000; port <= 8000; port++) {
+        try (ServerSocket socket = new ServerSocket(port)) {
+            socket.setReuseAddress(true);
+            return port;
+        } catch (IOException ignored) {}
+    }
+    throw new IOException("No available port in 1000-8000");
+    }
 
 // 在 startFlow() 中替换原来的 startPanelService() 调用：
 private void startFlow() {
