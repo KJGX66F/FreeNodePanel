@@ -67,6 +67,12 @@ public class PanelService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        int port = intent.getIntExtra("port", 8765); // 兼容旧行为
+        // 启动 Go 服务时设置环境变量
+        ProcessBuilder pb = new ProcessBuilder(goBinaryPath);
+        pb.environment().put("FNP_LISTEN", "127.0.0.1:" + port);
+        // ... 其余启动逻辑不变
+        
         // startForegroundService 后必须数秒内调用 startForeground，否则系统直接杀服务
         Notification n = buildNotification();
         if (Build.VERSION.SDK_INT >= 34) {
