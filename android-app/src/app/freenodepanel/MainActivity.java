@@ -91,7 +91,7 @@ public class MainActivity extends Activity {
     // ---------------- 启动流程 ----------------
 
     private int findAvailablePort() throws IOException {
-    for (int port = 1000; port <= 8000; port++) {
+    for (int port = 8000; port <= 8900; port++) {
         try (ServerSocket socket = new ServerSocket(port)) {
             socket.setReuseAddress(true);
             return port;
@@ -103,28 +103,26 @@ public class MainActivity extends Activity {
 // 在 startFlow() 中替换原来的 startPanelService() 调用：
 private void startFlow() {
     showLoading("正在启动节点服务…");
-    new Thread(() -> {
-        try {
-            int port = PortScanner.findAvailablePort();
-            panelBaseUrl = "http://127.0.0.1:" + port;
-            startPanelService(port);   // 把端口传给 Service
-            pollUntilReady(0);
-        } catch (IOException e) {
-            ui.post(() -> showError("端口探测失败：" + e.getMessage()));
-        }
-    }).start();
+    try {
+        int port = findAvailablePort();
+        panelBaseUrl = "http://127.0.0.1:" + port; // 动态保存
+        startPanelService(port);
+    } catch (IOException e) {
+        showError("端口探测失败：" + e.getMessage());
+        return;
+    }
+    new Thread(() -> pollUntilReady(0)).start();
 }
 
 private void startPanelService(int port) {
     Intent intent = new Intent(this, PanelService.class);
-    intent.putExtra("port", port);      // 关键：传递选定端口
+    intent.putExtra("port", port); // PanelService 会读取这个
     try {
         startForegroundService(intent);
     } catch (Exception e) {
         try { startService(intent); } catch (Exception ignored) {}
     }
 }
-
     private void pollUntilReady(final int n) {
         if (panelReachable()) {
             ui.post(new Runnable() {
