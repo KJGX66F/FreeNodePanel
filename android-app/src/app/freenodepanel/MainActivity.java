@@ -57,9 +57,10 @@ import java.net.URL;
  *（服务进程退出后 PanelService 会察觉并自停、撤掉常驻通知）。
  */
 public class MainActivity extends Activity {
-
-    private static final String PANEL_BASE = "http://127.0.0.1:8765";
-    private static final String PANEL_URL = PANEL_BASE + "/";
+   private String panelBaseUrl; // 不再是 static final
+   private static final String PANEL_URL_SUFFIX = "/";
+    //private static final String PANEL_BASE = "http://127.0.0.1:8765";
+    //private static final String PANEL_URL = PANEL_BASE + "/";
     private static final int MAX_POLLS = 40; // 40 × 500ms ≈ 20 秒
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -89,29 +90,32 @@ public class MainActivity extends Activity {
 
     // ---------------- 启动流程 ----------------
 
-    private void startFlow() {
-        showLoading("正在启动节点服务…");
-        startPanelService();
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                pollUntilReady(0);
-            }
-        }).start();
-    }
+    
 
-    /** 拉起进程与看护都归前台服务；已在运行时重复调用无副作用。 */
-    private void startPanelService() {
+// 在 startFlow() 中替换原来的 startPanelService() 调用：
+private void startFlow() {
+    showLoading("正在启动节点服务…");
+    new Thread(() -> {
         try {
-            startForegroundService(new Intent(this, PanelService.class));
-        } catch (Exception e) {
-            // 极少数系统限制下退回普通启动（服务内部仍会 startForeground）
-            try {
-                startService(new Intent(this, PanelService.class));
-            } catch (Exception ignored) {
-            }
+            int port = PortScanner.findAvailablePort();
+            panelBaseUrl = "http://127.0.0.1:" + port;
+            startPanelService(port);   // 把端口传给 Service
+            pollUntilReady(0);
+        } catch (IOException e) {
+            ui.post(() -> showError("端口探测失败：" + e.getMessage()));
         }
+    }).start();
+}
+
+private void startPanelService(int port) {
+    Intent intent = new Intent(this, PanelService.class);
+    intent.putExtra("port", port);      // 关键：传递选定端口
+    try {
+        startForegroundService(intent);
+    } catch (Exception e) {
+        try { startService(intent); } catch (Exception ignored) {}
     }
+}
 
     private void pollUntilReady(final int n) {
         if (panelReachable()) {
