@@ -44,24 +44,15 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 
-/**
- * 免费公益节点面板 · 安卓原型壳
- *
- * 职责只有三件：
- *  1) 启动前台服务 PanelService（由它拉起并看护 Go 服务进程、挂常驻通知，
- *     v0.1.2 起从 Activity 迁出，避免切到别的 App 后进程被系统回收）；
- *  2) 轮询面板地址，通了就用全屏 WebView 显示面板；
- *  3) 拦截 WebView 处理不了的链接（clash:// 一键导入、配置文件下载、外链）。
- *
- * 与电脑版一致：关掉/划掉本界面不杀服务进程；停服务用面板里的「⏹ 退出后台」
- *（服务进程退出后 PanelService 会察觉并自停、撤掉常驻通知）。
- */
 public class MainActivity extends Activity {
-   private String panelBaseUrl; // 不再是 static final
-   private static final String PANEL_URL_SUFFIX = "/";
-    //private static final String PANEL_BASE = "http://127.0.0.1:8765";
-    //private static final String PANEL_URL = PANEL_BASE + "/";
-    private static final int MAX_POLLS = 40; // 40 × 500ms ≈ 20 秒
+
+    private String panelBaseUrl;
+    private int panelPort = 8765;
+
+    private static final int MAX_POLLS = 40;
+    private static final String PREFS = "fnp_shell";
+    private static final String KEY_PORT = "panel_port";
+    private static final String KEY_BATTERY_PROMPTED = "battery_prompted";
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private FrameLayout root;
@@ -76,7 +67,6 @@ public class MainActivity extends Activity {
         startFlow();
     }
 
-    /** 安卓 13+ 显示通知要运行时授权；不给也不拦主流程，只影响通知在通知栏的可见性。 */
     private void requestNotificationPermission() {
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
@@ -90,39 +80,86 @@ public class MainActivity extends Activity {
 
     // ---------------- 启动流程 ----------------
 
-    private int findAvailablePort() throws IOException {
-    for (int port = 8000; port <= 8900; port++) {
-        try (ServerSocket socket = new ServerSocket(port)) {
-            socket.setReuseAddress(true);
-            return port;
-        } catch (IOException ignored) {}
-    }
-    throw new IOException("No available port in 1000-8000");
+    private void startFlow() {
+        showLoading("正在启动节点服务…");
+
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final int port = choosePort();
+                    ui.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            panelPort = port;
+                            panelBaseUrl = "http://127.0.0.1:" + port;
+                            startPanelService(port);
+
+                            new Thread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    pollUntilReady(0);
+                                }
+                            }).start();
+                        }
+                    });
+                } catch (IOException e) {
+                    final String msg = e.getMessage();
+                    ui.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            showError("端口探测失败：" + msg);
+                        }
+                    });
+                }
+            }
+        }).start();
     }
 
-// 在 startFlow() 中替换原来的 startPanelService() 调用：
-private void startFlow() {
-    showLoading("正在启动节点服务…");
-    try {
-        int port = findAvailablePort();
-        panelBaseUrl = "http://127.0.0.1:" + port; // 动态保存
-        startPanelService(port);
-    } catch (IOException e) {
-        showError("端口探测失败：" + e.getMessage());
-        return;
-    }
-    new Thread(() -> pollUntilReady(0)).start();
-}
+    /**
+     * 如果已保存的端口上服务仍在运行，直接复用；
+     * 否则从 1000-8000 找第一个可用端口并保存。
+     */
+    private int choosePort() throws IOException {
+        SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+        int saved = sp.getInt(KEY_PORT, -1);
+        if (saved >= 1000 && saved <= 8000 && probePort(saved)) {
+            return saved;
+        }
 
-private void startPanelService(int port) {
-    Intent intent = new Intent(this, PanelService.class);
-    intent.putExtra("port", port); // PanelService 会读取这个
-    try {
-        startForegroundService(intent);
-    } catch (Exception e) {
-        try { startService(intent); } catch (Exception ignored) {}
+        int port = PortScanner.findAvailablePort();
+        sp.edit().putInt(KEY_PORT, port).apply();
+        return port;
     }
-}
+
+    private boolean probePort(int port) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/").openConnection();
+            c.setConnectTimeout(800);
+            c.setReadTimeout(800);
+            c.setRequestMethod("GET");
+            return c.getResponseCode() == 200;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private void startPanelService(int port) {
+        Intent intent = new Intent(this, PanelService.class);
+        intent.putExtra("port", port);
+        try {
+            startForegroundService(intent);
+        } catch (Exception e) {
+            try {
+                startService(intent);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
     private void pollUntilReady(final int n) {
         if (panelReachable()) {
             ui.post(new Runnable() {
@@ -150,18 +187,8 @@ private void startPanelService(int port) {
     }
 
     private boolean panelReachable() {
-        HttpURLConnection c = null;
-        try {
-            c = (HttpURLConnection) new URL(PANEL_URL).openConnection();
-            c.setConnectTimeout(800);
-            c.setReadTimeout(800);
-            c.setRequestMethod("GET");
-            return c.getResponseCode() == 200;
-        } catch (Exception e) {
-            return false;
-        } finally {
-            if (c != null) c.disconnect();
-        }
+        if (panelBaseUrl == null || panelPort < 1000) return false;
+        return probePort(panelPort);
     }
 
     // ---------------- 界面状态 ----------------
@@ -220,7 +247,6 @@ private void startPanelService(int port) {
 
     private String tailOfLog(int maxLines) {
         File f = new File(getFilesDir(), "applog.txt");
-        // 服务自己的 data/server.log 也一并看看（FNP_DATA_DIR 下）
         File svcLog = new File(getFilesDir(), "server.log");
         StringBuilder sb = new StringBuilder();
         appendTail(sb, f, maxLines);
@@ -247,12 +273,12 @@ private void startPanelService(int port) {
         root.removeAllViews();
         webView = new WebView(this);
         WebSettings s = webView.getSettings();
-        // UA 尾部加标记：面板页据此把「一键导入」切换成安卓版的 FlClash 深链接
         s.setUserAgentString(s.getUserAgentString() + " FreeNodePanel-Android");
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setUseWideViewPort(true);
         s.setLoadWithOverviewMode(true);
+
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -267,11 +293,14 @@ private void startPanelService(int port) {
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame() && request.getUrl().toString().startsWith(PANEL_BASE)) {
+                if (request.isForMainFrame()
+                        && panelBaseUrl != null
+                        && request.getUrl().toString().startsWith(panelBaseUrl)) {
                     showError("后台服务没有在运行（可能已被系统回收，或你刚点了「退出后台」）。\n点下面按钮重新启动：");
                 }
             }
         });
+
         webView.setDownloadListener(new DownloadListener() {
             @Override
             public void onDownloadStart(String url, String userAgent, String contentDisposition,
@@ -279,10 +308,7 @@ private void startPanelService(int port) {
                 handleUrl(url);
             }
         });
-        // #12 根因补位：不配 WebChromeClient 时，WebView 里的 JS alert()/confirm()
-        // 默认是静默的——confirm() 直接返回 false，面板里的删除/重置/退出点了
-        // 会「没有任何反应」。配上之后这些弹窗正常出，面板 JS 本身也已改成
-        // 不依赖系统弹窗的两步确认/页内提示，两处互相兜底。
+
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onJsAlert(WebView view, String url, String message, final JsResult result) {
@@ -360,22 +386,16 @@ private void startPanelService(int port) {
                 return true;
             }
         });
+
         root.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        webView.loadUrl(PANEL_URL);
+
+        webView.loadUrl(panelBaseUrl + "/");
         maybePromptBatteryWhitelist();
     }
 
     // ---------------- 电池白名单引导 ----------------
 
-    private static final String PREFS = "fnp_shell";
-    private static final String KEY_BATTERY_PROMPTED = "battery_prompted";
-
-    /**
-     * 面板加载成功后最多弹一次：若系统还没给本 App 电池优化豁免，引导用户去允许。
-     * 厂商系统在电池优化名单里照样可能冻后台进程，连累 FlClash / v2rayNG 拉订阅。
-     * 已豁免或已提示过都不再打扰（标志位落 SharedPreferences）。
-     */
     private void maybePromptBatteryWhitelist() {
         try {
             PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
@@ -416,25 +436,30 @@ private void startPanelService(int port) {
     /** 返回 true 表示已拦截处理，WebView 不再自行加载。 */
     private boolean handleUrl(String url) {
         if (url == null) return true;
-        if (url.startsWith(PANEL_BASE + "/api/clash.yaml")) {
+        if (panelBaseUrl == null) return true;
+
+        if (url.startsWith(panelBaseUrl + "/api/clash.yaml")) {
             downloadClashYaml(url);
             return true;
         }
-        if (url.startsWith(PANEL_BASE) || url.startsWith("http://localhost:8765")) {
-            return false; // 面板内部链接，WebView 自己加载
+
+        if (url.startsWith(panelBaseUrl)
+                || url.startsWith("http://localhost:" + panelPort)) {
+            return false;
         }
+
         Uri uri = Uri.parse(url);
         String scheme = uri.getScheme() == null ? "" : uri.getScheme();
+
         if ("http".equals(scheme) || "https".equals(scheme)) {
-            // 外部网页链接（如说明/仓库链接）交给系统浏览器
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, uri));
             } catch (Exception ignored) {
             }
             return true;
         }
+
         if ("flclash".equals(scheme) || "clash".equals(scheme) || "clashmeta".equals(scheme)) {
-            // 一键导入深链接交给系统：装了 FlClash / Clash Meta 的话由它们接住并打开导入确认
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, uri));
             } catch (ActivityNotFoundException e) {
@@ -444,7 +469,7 @@ private void startPanelService(int port) {
             }
             return true;
         }
-        // 其它认不出的链接才落到这里，引导用户走复制地址手动添加
+
         Toast.makeText(this,
                 "「一键导入」是给电脑版 Clash 用的。安卓请点面板里的复制按钮复制订阅地址，再到 v2rayNG 里添加订阅。",
                 Toast.LENGTH_LONG).show();
@@ -493,7 +518,7 @@ private void startPanelService(int port) {
         if (webView != null && webView.canGoBack()) {
             webView.goBack();
         } else {
-            super.onBackPressed(); // 只退出界面，不杀服务（与电脑版一致）
+            super.onBackPressed();
         }
     }
 
