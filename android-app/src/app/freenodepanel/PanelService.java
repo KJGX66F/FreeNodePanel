@@ -6,6 +6,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
@@ -25,39 +26,26 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
-/**
- * 免费公益节点面板 · 前台服务（v0.1.2 起）
- *
- * 为什么需要它：v0.1.1 由 Activity 直接拉起 Go 服务子进程，用户一切到
- * FlClash / v2rayNG，激进的厂商系统就可能把后台进程冻结或杀掉，外部
- * 客户端再访问 127.0.0.1:8765 就超时 / EOF（自家 WebView 反而没事，
- * 因为那时 App 在前台）。把进程看护迁到前台服务 + 常驻通知后，系统
- * 对进程的回收优先级大幅降低，相当于电脑版的托盘图标：通知在 = 服务在。
- *
- * 职责：
- *  1) startForeground 挂常驻通知（点按打开面板）；
- *  2) keeper 线程负责拉起 Go 子进程（FNP_DATA_DIR / FNP_NO_BROWSER /
- *     FNP_DNS 环境变量、applog.txt 转存，与 v0.1.1 的 Activity 逻辑一致）；
- *  3) 看护：亲手拉起的子进程一旦退出（用户在面板点了「⏹ 退出后台」、
- *     或进程被杀/崩溃），服务随之 stopSelf 并撤掉通知，杜绝「通知说在
- *     运行、其实已退出」的假状态；若服务被系统杀后以 START_STICKY 重启，
- *     keeper 发现端口没人应答会重新拉起进程，端口已被（幸存的）进程占着
- *     则只监视、不重复启动。
- */
 public class PanelService extends Service {
 
-    static final String PANEL_BASE = "http://127.0.0.1:8765";
-    private static final String PANEL_URL = PANEL_BASE + "/";
+    private static final String PREFS = "fnp_shell";
+    private static final String KEY_PORT = "panel_port";
     private static final String CHANNEL_ID = "fnp_node_service";
     private static final int NOTIF_ID = 8765;
 
     private static final long WATCH_INTERVAL_MS = 3000;
-    private static final int DEAD_CHECKS_TO_STOP = 4;   // 曾活过、连续约 12 秒拉不到 → 判定已退出
-    private static final long START_GRACE_MS = 45000;   // 冷启动宽限：迟迟绑不上端口才放弃
+    private static final int DEAD_CHECKS_TO_STOP = 4;
+    private static final long START_GRACE_MS = 45000;
 
+    private volatile int panelPort = 8765;
     private volatile Process goProcess;
     private volatile Thread keeper;
     private volatile boolean keeperStop;
+    private volatile boolean restartRequested;
+
+    private String panelUrl() {
+        return "http://127.0.0.1:" + panelPort + "/";
+    }
 
     @Override
     public void onCreate() {
@@ -67,21 +55,49 @@ public class PanelService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        int port = intent.getIntExtra("port", 8765); // 兼容旧行为
-        // 启动 Go 服务时设置环境变量
-        ProcessBuilder pb = new ProcessBuilder(goBinaryPath);
-        pb.environment().put("FNP_LISTEN", "127.0.0.1:" + port);
-        // ... 其余启动逻辑不变
-        
-        // startForegroundService 后必须数秒内调用 startForeground，否则系统直接杀服务
+        int port = readPort(intent);
+        boolean changed = (port != panelPort);
+        panelPort = port;
+        savePort(port);
+
+        if (changed) {
+            Process p = goProcess;
+            if (p != null && p.isAlive()) {
+                p.destroy();
+            }
+            goProcess = null;
+            restartRequested = true;
+        }
+
         Notification n = buildNotification();
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
         } else {
             startForeground(NOTIF_ID, n);
         }
+
         ensureKeeper();
         return START_STICKY;
+    }
+
+    private int readPort(Intent intent) {
+        int port = -1;
+        if (intent != null && intent.hasExtra("port")) {
+            port = intent.getIntExtra("port", -1);
+        }
+        if (port < 1000 || port > 8000) {
+            SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+            port = sp.getInt(KEY_PORT, 8765);
+        }
+        if (port < 1000 || port > 8000) port = 8765;
+        return port;
+    }
+
+    private void savePort(int port) {
+        getSharedPreferences(PREFS, MODE_PRIVATE)
+                .edit()
+                .putInt(KEY_PORT, port)
+                .apply();
     }
 
     @Override
@@ -114,43 +130,51 @@ public class PanelService extends Service {
     private void keeperLoop() {
         long startedAt = System.currentTimeMillis();
         boolean everAlive = panelReachable();
-        if (!everAlive) {
-            try {
-                startGoProcess();
-            } catch (Exception e) {
-                appendLog("PanelService 拉起 Go 进程失败：" + e);
-            }
-        }
         int dead = 0;
+
         while (!keeperStop) {
-            try {
-                Thread.sleep(WATCH_INTERVAL_MS);
-            } catch (InterruptedException e) {
-                return;
-            }
-            // 亲手拉起的子进程已退出：无论退出原因，都收摊撤通知（见类注释）
-            Process p = goProcess;
-            if (p != null && !p.isAlive()) {
-                appendLog("PanelService 检测到 Go 进程已退出，服务自停");
-                shutdown();
-                return;
-            }
-            if (panelReachable()) {
-                everAlive = true;
+            if (restartRequested) {
+                restartRequested = false;
+                everAlive = false;
                 dead = 0;
-                continue;
+                startedAt = System.currentTimeMillis();
             }
-            if (!everAlive) {
-                if (System.currentTimeMillis() - startedAt > START_GRACE_MS) {
-                    appendLog("PanelService 冷启动超时（端口迟迟无响应），服务自停");
+
+            Process p = goProcess;
+            if (p == null || !p.isAlive()) {
+                if (!everAlive) {
+                    try {
+                        startGoProcess();
+                    } catch (Exception e) {
+                        appendLog("PanelService 拉起 Go 进程失败：" + e);
+                    }
+                } else {
+                    appendLog("PanelService 检测到 Go 进程已退出，服务自停");
                     shutdown();
                     return;
                 }
-                continue;
             }
-            if (++dead >= DEAD_CHECKS_TO_STOP) {
-                appendLog("PanelService 检测到面板端口持续无响应，服务自停");
-                shutdown();
+
+            if (panelReachable()) {
+                everAlive = true;
+                dead = 0;
+            } else {
+                if (!everAlive) {
+                    if (System.currentTimeMillis() - startedAt > START_GRACE_MS) {
+                        appendLog("PanelService 冷启动超时（端口迟迟无响应），服务自停");
+                        shutdown();
+                        return;
+                    }
+                } else if (++dead >= DEAD_CHECKS_TO_STOP) {
+                    appendLog("PanelService 检测到面板端口持续无响应，服务自停");
+                    shutdown();
+                    return;
+                }
+            }
+
+            try {
+                Thread.sleep(WATCH_INTERVAL_MS);
+            } catch (InterruptedException e) {
                 return;
             }
         }
@@ -167,7 +191,7 @@ public class PanelService extends Service {
     private boolean panelReachable() {
         HttpURLConnection c = null;
         try {
-            c = (HttpURLConnection) new URL(PANEL_URL).openConnection();
+            c = (HttpURLConnection) new URL(panelUrl()).openConnection();
             c.setConnectTimeout(800);
             c.setReadTimeout(800);
             c.setRequestMethod("GET");
@@ -184,17 +208,18 @@ public class PanelService extends Service {
     private void startGoProcess() throws IOException {
         Process p = goProcess;
         if (p != null && p.isAlive()) return;
+
         File bin = new File(getApplicationInfo().nativeLibraryDir, "libfreenodepanel.so");
         if (!bin.exists()) {
             throw new IOException("找不到内置服务程序：" + bin.getAbsolutePath());
         }
+
         ProcessBuilder pb = new ProcessBuilder(bin.getAbsolutePath());
         pb.directory(getFilesDir());
         pb.environment().put("FNP_DATA_DIR", getFilesDir().getAbsolutePath());
         pb.environment().put("FNP_NO_BROWSER", "1");
-        // 把手机当前时区传给 Go 服务：安卓没有 /etc/localtime，Go 子进程默认按 UTC
-        // 显示时间（面板更新时间会差 8 小时）。配合 Go 构建时的 timetzdata 内嵌时区库，
-        // TZ 命名时区才能被正确加载。取不到就不设置，保持 UTC 旧行为。
+        pb.environment().put("FNP_LISTEN", "127.0.0.1:" + panelPort);
+
         try {
             String tz = java.util.TimeZone.getDefault().getID();
             if (tz != null && !tz.isEmpty()) {
@@ -202,17 +227,16 @@ public class PanelService extends Service {
             }
         } catch (Exception ignored) {
         }
-        // 把系统当前网络的 DNS 服务器传给 Go 服务：安卓上 Go 的纯解析器读不到
-        // 系统 DNS（没有 /etc/resolv.conf），不传它就解析不了任何域名（v0.1.0 的坑）。
-        // 取不到就不设置，Go 侧会用公共 DNS 兜底列表。
+
         String dns = systemDnsServers();
         if (dns != null && !dns.isEmpty()) {
             pb.environment().put("FNP_DNS", dns);
         }
+
         pb.redirectErrorStream(true);
         final Process proc = pb.start();
         goProcess = proc;
-        // 持续把服务输出转存到 applog.txt（不读的话管道会堵住服务进程）
+
         final File logFile = new File(getFilesDir(), "applog.txt");
         new Thread(new Runnable() {
             @Override
@@ -233,7 +257,6 @@ public class PanelService extends Service {
         }, "applog-writer").start();
     }
 
-    /** 当前活动网络的 DNS 服务器列表（逗号分隔的 IP）；任何一步拿不到就返回 null。 */
     private String systemDnsServers() {
         try {
             ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
@@ -285,6 +308,7 @@ public class PanelService extends Service {
         open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent pi = PendingIntent.getActivity(this, 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
         return new Notification.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_launcher_foreground)
                 .setContentTitle("免费公益节点面板")
