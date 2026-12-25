@@ -17,10 +17,11 @@ public class PortScanner {
         throw new IOException("No available port in range " + START_PORT + "-" + END_PORT);
     }
 
-    private static boolean isPortAvailable(int port) {
+    public static boolean isPortAvailable(int port) {
+        if (port < 1 || port > 65535) return false;
         try (ServerSocket socket = new ServerSocket()) {
             socket.setReuseAddress(true);
-            socket.bind(new InetSocketAddress(port));
+            socket.bind(new InetSocketAddress("127.0.0.1", port));
             return true;
         } catch (IOException e) {
             return false;
