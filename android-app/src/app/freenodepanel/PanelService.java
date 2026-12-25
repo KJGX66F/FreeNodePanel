@@ -87,9 +87,11 @@ public class PanelService extends Service {
         }
         if (port < 1000 || port > 8000) {
             SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
-            port = sp.getInt(KEY_PORT, 8765);
+            port = sp.getInt(KEY_PORT, -1);
         }
-        if (port < 1000 || port > 8000) port = 8765;
+        if (port < 1000 || port > 8000) {
+            port = 8765;
+        }
         return port;
     }
 
@@ -214,11 +216,23 @@ public class PanelService extends Service {
             throw new IOException("找不到内置服务程序：" + bin.getAbsolutePath());
         }
 
+        String listenAddr = "127.0.0.1:" + panelPort;
+        String baseUrl = "http://" + listenAddr;
+
         ProcessBuilder pb = new ProcessBuilder(bin.getAbsolutePath());
         pb.directory(getFilesDir());
         pb.environment().put("FNP_DATA_DIR", getFilesDir().getAbsolutePath());
         pb.environment().put("FNP_NO_BROWSER", "1");
-        pb.environment().put("FNP_LISTEN", "127.0.0.1:" + panelPort);
+
+        // 监听地址与端口
+        pb.environment().put("FNP_LISTEN", listenAddr);
+        pb.environment().put("FNP_ADDR", listenAddr);
+        pb.environment().put("FNP_PORT", String.valueOf(panelPort));
+
+        // 供面板生成订阅地址时使用的基础 URL
+        pb.environment().put("FNP_BASE_URL", baseUrl);
+        pb.environment().put("FNP_PUBLIC_URL", baseUrl);
+        pb.environment().put("FNP_EXTERNAL_URL", baseUrl);
 
         try {
             String tz = java.util.TimeZone.getDefault().getID();
