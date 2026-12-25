@@ -81,7 +81,7 @@ public class MainActivity extends Activity {
     // ---------------- 启动流程 ----------------
 
     private void startFlow() {
-        showLoading("正在启动节点服务…");
+        showLoading("正在启动服务…");
 
         new Thread(new Runnable() {
             @Override
