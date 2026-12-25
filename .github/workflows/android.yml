@@ -39,6 +39,49 @@ jobs:
           go-version: 'stable'
           cache: false
 
+      - name: Prepare Keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          mkdir -p tools/release-keystore
+          KS_FILE="${{ github.workspace }}/tools/release-keystore/freenodepanel-release.keystore"
+          DEBUG_KS="${{ github.workspace }}/tools/release-keystore/debug.keystore"
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && \
+             echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KS_FILE" 2>/dev/null && \
+             [ -s "$KS_FILE" ]; then
+            echo "✅ 使用配置的发布签名密钥"
+            echo "KEYSTORE_FILE=$KS_FILE" >> $GITHUB_ENV
+            echo "KEYSTORE_PASS=$ANDROID_KEYSTORE_PASSWORD" >> $GITHUB_ENV
+            echo "KEY_ALIAS=$ANDROID_KEY_ALIAS" >> $GITHUB_ENV
+            echo "KEY_PASS=$ANDROID_KEY_PASSWORD" >> $GITHUB_ENV
+            echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> $GITHUB_ENV
+            echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> $GITHUB_ENV
+            echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> $GITHUB_ENV
+          else
+            echo "⚠️ 未配置或无法解码发布密钥，自动生成 Debug 签名密钥"
+            rm -f "$KS_FILE" "$DEBUG_KS"
+            keytool -genkeypair -v \
+              -keystore "$DEBUG_KS" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            echo "KEYSTORE_FILE=$DEBUG_KS" >> $GITHUB_ENV
+            echo "KEYSTORE_PASS=android" >> $GITHUB_ENV
+            echo "KEY_ALIAS=androiddebugkey" >> $GITHUB_ENV
+            echo "KEY_PASS=android" >> $GITHUB_ENV
+            echo "ANDROID_KEYSTORE_PASSWORD=android" >> $GITHUB_ENV
+            echo "ANDROID_KEY_ALIAS=androiddebugkey" >> $GITHUB_ENV
+            echo "ANDROID_KEY_PASSWORD=android" >> $GITHUB_ENV
+          fi
+
       - name: Verify toolchain
         run: |
           echo "JAVA_HOME=$JAVA_HOME"
@@ -72,7 +115,7 @@ jobs:
           retention-days: 14
 
       - name: Create Release
-        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ github.run_number }}
