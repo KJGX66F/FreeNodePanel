@@ -43,7 +43,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Runs a persistent local HTTP service on 127.0.0.1:8765 that provides the node panel and subscription endpoints for other apps on this device." />
+                android:value="Runs a persistent local HTTP service on 127.0.0.1 using a dynamically selected port in 1000-8000 that provides the node panel and subscription endpoints for other apps on this device." />
         </service>
     </application>
 </manifest>
