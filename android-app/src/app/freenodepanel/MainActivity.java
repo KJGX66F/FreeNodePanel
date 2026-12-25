@@ -47,7 +47,7 @@ import java.net.URL;
 public class MainActivity extends Activity {
 
     private String panelBaseUrl;
-    private int panelPort = 8765;
+    private int panelPort = -1;
 
     private static final int MAX_POLLS = 40;
     private static final String PREFS = "fnp_shell";
@@ -81,7 +81,7 @@ public class MainActivity extends Activity {
     // ---------------- 启动流程 ----------------
 
     private void startFlow() {
-        showLoading("正在启动服务…");
+        showLoading("正在启动节点服务…");
 
         new Thread(new Runnable() {
             @Override
@@ -117,14 +117,23 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 如果已保存的端口上服务仍在运行，直接复用；
-     * 否则从 1000-8000 找第一个可用端口并保存。
+     * 端口存储与复用逻辑：
+     * 1) 优先读取上次保存的端口；
+     * 2) 如果该端口上服务已在运行（HTTP 200），直接复用；
+     * 3) 如果该端口当前空闲可绑定（说明上次端口可用且未被占用），也直接复用，不再扫描；
+     * 4) 只有保存端口不存在或被其他进程占用时，才重新扫描 1000-8000。
      */
     private int choosePort() throws IOException {
         SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
         int saved = sp.getInt(KEY_PORT, -1);
-        if (saved >= 1000 && saved <= 8000 && probePort(saved)) {
-            return saved;
+
+        if (saved >= 1000 && saved <= 8000) {
+            if (probeHttp(saved)) {
+                return saved;
+            }
+            if (PortScanner.isPortAvailable(saved)) {
+                return saved;
+            }
         }
 
         int port = PortScanner.findAvailablePort();
@@ -132,7 +141,7 @@ public class MainActivity extends Activity {
         return port;
     }
 
-    private boolean probePort(int port) {
+    private boolean probeHttp(int port) {
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/").openConnection();
@@ -187,8 +196,8 @@ public class MainActivity extends Activity {
     }
 
     private boolean panelReachable() {
-        if (panelBaseUrl == null || panelPort < 1000) return false;
-        return probePort(panelPort);
+        if (panelPort < 1000) return false;
+        return probeHttp(panelPort);
     }
 
     // ---------------- 界面状态 ----------------
@@ -289,6 +298,11 @@ public class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
                 return handleUrl(url);
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                injectPortRewriteJs(view);
             }
 
             @Override
@@ -394,6 +408,43 @@ public class MainActivity extends Activity {
         maybePromptBatteryWhitelist();
     }
 
+    /**
+     * 兜底修复：Go 面板内部若硬编码/默认输出 127.0.0.1:8765，
+     * 这里在 WebView 层把 8765 重写为当前探测到的动态端口，
+     * 同时拦截 fetch 响应和复制操作，确保复制订阅地址得到正确端口。
+     */
+    private void injectPortRewriteJs(WebView view) {
+        if (view == null || panelPort < 1000) return;
+        String js = "(function(){" +
+                "var oldPort=8765,newPort=" + panelPort + ";" +
+                "if(oldPort===newPort)return;" +
+                "function fixStr(s){return typeof s==='string'?s.split(':'+oldPort).join(':'+newPort):s;}" +
+                "function fixNode(n){" +
+                "if(!n)return;" +
+                "if(n.nodeType===3){if(n.nodeValue&&n.nodeValue.indexOf(':'+oldPort)!==-1)n.nodeValue=fixStr(n.nodeValue);}" +
+                "else if(n.nodeType===1){" +
+                "if(n.attributes){for(var i=0;i<n.attributes.length;i++){var a=n.attributes[i];if(a.value&&a.value.indexOf(':'+oldPort)!==-1)a.value=fixStr(a.value);}}" +
+                "for(var j=0;j<n.childNodes.length;j++)fixNode(n.childNodes[j]);" +
+                "}}" +
+                "try{fixNode(document.documentElement);}catch(e){}" +
+                "try{var obs=new MutationObserver(function(ms){ms.forEach(function(m){fixNode(m.target);});});" +
+                "obs.observe(document.documentElement,{childList:true,subtree:true,characterData:true,attributes:true});}catch(e){}" +
+                "try{if(window.fetch){var of=window.fetch;window.fetch=function(){return of.apply(this,arguments).then(function(r){" +
+                "var ct=(r.headers&&r.headers.get('content-type'))||'';" +
+                "if(ct.indexOf('text')!==-1||ct.indexOf('json')!==-1){return r.clone().text().then(function(t){" +
+                "if(t.indexOf(':'+oldPort)!==-1){t=fixStr(t);return new Response(t,{status:r.status,statusText:r.statusText,headers:r.headers});}return r;});}" +
+                "return r;});};}}catch(e){}" +
+                "try{if(navigator.clipboard&&navigator.clipboard.writeText){var ow=navigator.clipboard.writeText.bind(navigator.clipboard);" +
+                "navigator.clipboard.writeText=function(t){return ow(fixStr(t));};}}catch(e){}" +
+                "try{var oe=document.execCommand;document.execCommand=function(cmd){if(cmd&&cmd.toLowerCase()==='copy'){" +
+                "try{var sel=(window.getSelection?window.getSelection().toString():'');if(sel&&sel.indexOf(':'+oldPort)!==-1){" +
+                "var ta=document.createElement('textarea');ta.value=fixStr(sel);ta.style.position='fixed';ta.style.opacity='0';" +
+                "document.body.appendChild(ta);ta.select();var ok=oe.call(document,'copy');document.body.removeChild(ta);return ok;}}catch(e){}" +
+                "}return oe.apply(document,arguments);};}catch(e){}" +
+                "})();";
+        view.evaluateJavascript(js, null);
+    }
+
     // ---------------- 电池白名单引导 ----------------
 
     private void maybePromptBatteryWhitelist() {
@@ -433,7 +484,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 返回 true 表示已拦截处理，WebView 不再自行加载。 */
     private boolean handleUrl(String url) {
         if (url == null) return true;
         if (panelBaseUrl == null) return true;
@@ -444,6 +494,7 @@ public class MainActivity extends Activity {
         }
 
         if (url.startsWith(panelBaseUrl)
+                || url.startsWith("http://127.0.0.1:" + panelPort)
                 || url.startsWith("http://localhost:" + panelPort)) {
             return false;
         }
