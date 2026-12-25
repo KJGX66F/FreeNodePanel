@@ -1,14 +1,22 @@
 # 免费公益节点面板（FreeNodePanel）
 最新版到 [Releases](../../releases) 下载 
 
-自动聚合多个公开免费节点源
+Release 介绍：
+
+`FreeNodePanel-Windows.zip`（Windows版）
+
+`FreeNodePanel-Android.apk`（安卓版）
+
+
+## 功能
+
+自动聚合多个公开免费节点源（免费节点寿命短，**打开即更新节点**）
+
 自动测活、去重，生成一份同时兼容 **v2rayN / v2rayNG** 与 **Clash 系（Clash Verge / FlClash / mihomo）** 的订阅。
 
 无需安装，界面是网页（安卓版打开也是网页）。
 
 > 📢 **本项目免费开源，仅供学习测试，严禁商用。** 任何收费分发、捆绑销售、集成进营利产品/服务、收费代部署等行为都不被允许，详见 [许可证](LICENSE)。
-
-> 免费节点寿命短。本工具：**每次打开自动更新节点**
 
 ## 界面预览
 
@@ -36,11 +44,6 @@
 - **只绑本机**：服务只监听 `127.0.0.1`，不对局域网和外网开放
 - **安卓版同等功能**：同一套 Go 服务跑在手机本机，App 内直接打开面板；前台服务 + 常驻通知保活（通知在 = 服务在，类比电脑版托盘图标），订阅由同机的 v2rayNG / FlClash 直接拉 `127.0.0.1`；面板的一键导入按钮在 App 里自动变成「⚡ 一键导入 FlClash」
 
-## 快速开始（小白三步）
-
-Release 介绍：
-`FreeNodePanel-Windows.zip`（Windows版）
-`FreeNodePanel-Android.apk`（安卓版）
 
 **Windows 版**
 
