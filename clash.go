@@ -36,6 +36,15 @@ type clashProxy struct {
 	ALPN        []string       `yaml:"alpn,omitempty"`
 	Up          int            `yaml:"up,omitempty"`
 	Down        int            `yaml:"down,omitempty"`
+	// WireGuard（WARP 保底节点）
+	PrivateKey       string   `yaml:"private-key,omitempty"`
+	PublicKey        string   `yaml:"public-key,omitempty"`
+	Reserved         []int    `yaml:"reserved,omitempty"`
+	IP               string   `yaml:"ip,omitempty"`
+	IPv6             string   `yaml:"ipv6,omitempty"`
+	MTU              int      `yaml:"mtu,omitempty"`
+	RemoteDNSResolve bool     `yaml:"remote-dns-resolve,omitempty"`
+	DNS              []string `yaml:"dns,omitempty"`
 }
 
 func atoiSafe(s string) int {
@@ -245,6 +254,41 @@ func linkToClash(link, name string) *clashProxy {
 			p.Down = 50
 		}
 		return p
+	case "wireguard":
+		u, err := url.Parse(link)
+		if err != nil || u.User == nil {
+			return nil
+		}
+		q := u.Query()
+		priv, _ := url.PathUnescape(u.User.String())
+		p := &clashProxy{Name: name, Type: "wireguard", Server: u.Hostname(),
+			Port: atoiSafe(u.Port()), PrivateKey: priv, PublicKey: q.Get("publickey"),
+			UDP: true, MTU: atoiSafe(q.Get("mtu")), RemoteDNSResolve: true}
+		if p.MTU == 0 {
+			p.MTU = 1280
+		}
+		for _, part := range strings.Split(q.Get("reserved"), ",") {
+			if v := atoiSafe(strings.TrimSpace(part)); part != "" {
+				p.Reserved = append(p.Reserved, v)
+			}
+		}
+		for _, part := range strings.Split(q.Get("address"), ",") {
+			part = strings.TrimSpace(part)
+			if strings.Contains(part, ":") {
+				p.IPv6 = part
+			} else if part != "" {
+				p.IP = part
+			}
+		}
+		if d := q.Get("dns"); d != "" {
+			p.DNS = strings.Split(d, ",")
+		} else {
+			p.DNS = warpDNSList
+		}
+		if p.PrivateKey == "" || p.PublicKey == "" || p.IP == "" {
+			return nil
+		}
+		return p
 	}
 	return nil
 }
@@ -270,6 +314,7 @@ func buildClashYAML(nodes []*Node) string {
 	nodes = sortByLatency(nodes)
 	var proxies []*clashProxy
 	var names []string
+	var warpNames []string
 	taken := map[string]bool{}
 	for _, n := range nodes {
 		base := n.Name
@@ -284,17 +329,26 @@ func buildClashYAML(nodes []*Node) string {
 		taken[name] = true
 		proxies = append(proxies, p)
 		names = append(names, name)
+		if n.Protocol == "wireguard" {
+			warpNames = append(warpNames, name)
+		}
 	}
 	if len(proxies) == 0 {
 		return "proxies: []\n"
 	}
+	groups := []clashGroup{
+		{Name: "🚀 节点选择", Type: "select", Proxies: append([]string{"♻️ 自动选择"}, names...)},
+		{Name: "♻️ 自动选择", Type: "url-test", Proxies: names,
+			URL: "http://www.gstatic.com/generate_204", Interval: 120, Tolerance: 100, Lazy: true, MaxFails: 3},
+	}
+	if len(warpNames) > 0 {
+		// WARP 保底专门分组：一眼找到、单独切换；也挂进节点选择里
+		groups[0].Proxies = append([]string{"♻️ 自动选择", "🛡️ WARP保底"}, names...)
+		groups = append(groups, clashGroup{Name: "🛡️ WARP保底", Type: "select", Proxies: warpNames})
+	}
 	cfg := clashConfig{
-		Proxies: proxies,
-		ProxyGroups: []clashGroup{
-			{Name: "🚀 节点选择", Type: "select", Proxies: append([]string{"♻️ 自动选择"}, names...)},
-			{Name: "♻️ 自动选择", Type: "url-test", Proxies: names,
-				URL: "http://www.gstatic.com/generate_204", Interval: 120, Tolerance: 100, Lazy: true, MaxFails: 3},
-		},
+		Proxies:     proxies,
+		ProxyGroups: groups,
 		// 私有/本地地址必须直连：否则经内核更新本地订阅（如 127.0.0.1:8765）时
 		// 请求会被送到远程节点，节点连不到用户本机而返回 502；局域网设备同理。
 		Rules: []string{

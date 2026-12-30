@@ -17,9 +17,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.HttpURLConnection;
 import java.net.InetAddress;
-import java.net.URL;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.List;
@@ -41,13 +39,11 @@ import java.util.Locale;
  *  3) 看护：亲手拉起的子进程一旦退出（用户在面板点了「⏹ 退出后台」、
  *     或进程被杀/崩溃），服务随之 stopSelf 并撤掉通知，杜绝「通知说在
  *     运行、其实已退出」的假状态；若服务被系统杀后以 START_STICKY 重启，
- *     keeper 发现端口没人应答会重新拉起进程，端口已被（幸存的）进程占着
+ *     keeper 发现面板没应答（身份核对不过）会重新拉起进程，端口已被（幸存的）进程占着
  *     则只监视、不重复启动。
  */
 public class PanelService extends Service {
 
-    static final String PANEL_BASE = "http://127.0.0.1:8765";
-    private static final String PANEL_URL = PANEL_BASE + "/";
     private static final String CHANNEL_ID = "fnp_node_service";
     private static final int NOTIF_ID = 8765;
 
@@ -107,7 +103,7 @@ public class PanelService extends Service {
 
     private void keeperLoop() {
         long startedAt = System.currentTimeMillis();
-        boolean everAlive = panelReachable();
+        boolean everAlive = panelReachable(); // 身份核对过的才算活（#16）
         if (!everAlive) {
             try {
                 startGoProcess();
@@ -158,19 +154,13 @@ public class PanelService extends Service {
         stopSelf();
     }
 
+    /**
+     * 面板是否在运行：必须通过身份核对（#16）。
+     * 以前只看 8765 有没有返回页面，别的模块占着端口时会被误认成面板，
+     * 自己的服务反而不启动。现在按实际端口文件找，并核对身份标识。
+     */
     private boolean panelReachable() {
-        HttpURLConnection c = null;
-        try {
-            c = (HttpURLConnection) new URL(PANEL_URL).openConnection();
-            c.setConnectTimeout(800);
-            c.setReadTimeout(800);
-            c.setRequestMethod("GET");
-            return c.getResponseCode() == 200;
-        } catch (Exception e) {
-            return false;
-        } finally {
-            if (c != null) c.disconnect();
-        }
+        return PanelPort.discover(getFilesDir(), true) != 0;
     }
 
     // ---------------- Go 子进程 ----------------

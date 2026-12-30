@@ -58,9 +58,9 @@ import java.net.URL;
  */
 public class MainActivity extends Activity {
 
-    private static final String PANEL_BASE = "http://127.0.0.1:8765";
-    private static final String PANEL_URL = PANEL_BASE + "/";
     private static final int MAX_POLLS = 40; // 40 × 500ms ≈ 20 秒
+    /** 发现并通过身份核对的面板地址（端口可变，#16）；发现前为 null。 */
+    private volatile String panelBase;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private FrameLayout root;
@@ -114,7 +114,11 @@ public class MainActivity extends Activity {
     }
 
     private void pollUntilReady(final int n) {
-        if (panelReachable()) {
+        // 找面板必须核对身份（#16）：8765 被别的模块占着时绝不能把
+        // 它的页面当面板打开。端口文件优先，找不到再顺延扫描。
+        int port = PanelPort.discover(getFilesDir(), n % 4 != 3);
+        if (port != 0) {
+            panelBase = PanelPort.base(port);
             ui.post(new Runnable() {
                 @Override
                 public void run() {
@@ -137,21 +141,6 @@ public class MainActivity extends Activity {
         } catch (InterruptedException ignored) {
         }
         pollUntilReady(n + 1);
-    }
-
-    private boolean panelReachable() {
-        HttpURLConnection c = null;
-        try {
-            c = (HttpURLConnection) new URL(PANEL_URL).openConnection();
-            c.setConnectTimeout(800);
-            c.setReadTimeout(800);
-            c.setRequestMethod("GET");
-            return c.getResponseCode() == 200;
-        } catch (Exception e) {
-            return false;
-        } finally {
-            if (c != null) c.disconnect();
-        }
     }
 
     // ---------------- 界面状态 ----------------
@@ -257,7 +246,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame() && request.getUrl().toString().startsWith(PANEL_BASE)) {
+                if (request.isForMainFrame() && panelBase != null && request.getUrl().toString().startsWith(panelBase)) {
                     showError("后台服务没有在运行（可能已被系统回收，或你刚点了「退出后台」）。\n点下面按钮重新启动：");
                 }
             }
@@ -352,7 +341,7 @@ public class MainActivity extends Activity {
         });
         root.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        webView.loadUrl(PANEL_URL);
+        webView.loadUrl(panelBase + "/");
         maybePromptBatteryWhitelist();
     }
 
@@ -406,11 +395,12 @@ public class MainActivity extends Activity {
     /** 返回 true 表示已拦截处理，WebView 不再自行加载。 */
     private boolean handleUrl(String url) {
         if (url == null) return true;
-        if (url.startsWith(PANEL_BASE + "/api/clash.yaml")) {
+        if (panelBase != null && url.startsWith(panelBase + "/api/clash.yaml")) {
             downloadClashYaml(url);
             return true;
         }
-        if (url.startsWith(PANEL_BASE) || url.startsWith("http://localhost:8765")) {
+        if (panelBase != null && (url.startsWith(panelBase)
+                || url.startsWith(panelBase.replace("127.0.0.1", "localhost")))) {
             return false; // 面板内部链接，WebView 自己加载
         }
         Uri uri = Uri.parse(url);

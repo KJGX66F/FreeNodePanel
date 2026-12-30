@@ -722,6 +722,9 @@ func aggregateNodes(v2nOnly bool) ([]*Node, map[string]bool) {
 		seen[k] = true
 		out = append(out, n)
 	}
+	for _, n := range warpNodes() { // 自生成保底排最前，源全挂它也在
+		add(n)
+	}
 	for _, n := range slotNodes() {
 		add(n)
 	}

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,7 +17,7 @@ const panelPort = 8765
 const appMark = "freenodepanel"
 
 // serviceVersion 服务自检版本：每次发布递增，启动器靠它识别并拒绝复用旧后台
-const serviceVersion = 19
+const serviceVersion = 20
 
 var (
 	tokenMu  sync.RWMutex
@@ -64,7 +65,7 @@ func resetToken() string {
 	return t
 }
 
-func subURL() string { return fmt.Sprintf("http://127.0.0.1:%d/sub/%s", panelPort, currentToken()) }
+func subURL() string { return fmt.Sprintf("http://127.0.0.1:%d/sub/%s", currentPort(), currentToken()) }
 
 // listenAddr 服务监听地址。默认只监听本机（127.0.0.1），面板和订阅只
 // 能本机访问，这是最安全的默认。
@@ -76,11 +77,11 @@ func subURL() string { return fmt.Sprintf("http://127.0.0.1:%d/sub/%s", panelPor
 func listenAddr() string {
 	if a := strings.TrimSpace(os.Getenv("FNP_LISTEN")); a != "" {
 		if !strings.Contains(a, ":") {
-			a += fmt.Sprintf(":%d", panelPort)
+			a += fmt.Sprintf(":%d", currentPort())
 		}
 		return a
 	}
-	return fmt.Sprintf("127.0.0.1:%d", panelPort)
+	return fmt.Sprintf("127.0.0.1:%d", currentPort())
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -116,6 +117,17 @@ func serveMain() int {
 	}
 	installAndroidDNS() // 安卓模式下先装好 DNS 解析器再做任何拉取/测活；桌面版自动跳过
 	loadToken()
+	// 安卓版端口可变（#16）：先把端口绑好（被占自动顺延、实际端口落盘），
+	// 壳 App 才找得到真正的面板；电脑版不走这里，固定 8765。
+	var androidLn net.Listener
+	if androidMode() && strings.TrimSpace(os.Getenv("FNP_LISTEN")) == "" {
+		ln, err := bindAndroidPort()
+		if err != nil {
+			logf("面板端口绑定失败：%v", err)
+			return 1
+		}
+		androidLn = ln
+	}
 	startUpdateChecker()
 	mux := http.NewServeMux()
 
@@ -149,7 +161,7 @@ func serveMain() int {
 		stateMu.Unlock()
 		total, _ := statusCounts()
 		m := map[string]any{
-			"app": appMark, "version": serviceVersion, "sub_url": subURL(),
+			"app": appMark, "version": serviceVersion, "sub_url": subURL(), "port": currentPort(),
 			"slots_refreshing": sr, "ext_refreshing": er, "total": total,
 			"release": releaseVersion,
 		}
@@ -374,6 +386,90 @@ func serveMain() int {
 		writeJSON(w, 200, map[string]any{"ok": true, "sub_url": subURL(), "hint": "已生成新订阅地址，旧地址立即作废"})
 	})
 
+	// 面板手动改端口（仅安卓版，#16）：保存期望端口，重启 App 生效
+	mux.HandleFunc("/api/port", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, 405, map[string]any{"error": "POST only"})
+			return
+		}
+		if !androidMode() {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "电脑版端口固定 8765，不用改"})
+			return
+		}
+		var body map[string]any
+		json.NewDecoder(r.Body).Decode(&body)
+		p := 0
+		if f, ok := body["port"].(float64); ok {
+			p = int(f)
+		}
+		if err := saveDesiredPort(p); err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		logf("面板端口已改为 %d，重启 App 后生效", p)
+		writeJSON(w, 200, map[string]any{"ok": true, "port": p, "hint": fmt.Sprintf("已保存端口 %d。关掉 App 再重新打开就生效，生效后记得去客户端把订阅地址换成面板里新的。", p)})
+	})
+
+	// 使用条款同意门：首次打开面板须同意，同意记录存本机
+	mux.HandleFunc("/api/terms", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"agreed": termsAgreed(), "text": termsText})
+	})
+	mux.HandleFunc("/api/terms_agree", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, 405, map[string]any{"error": "POST only"})
+			return
+		}
+		if err := agreeTerms(); err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true})
+	})
+
+	// WARP 保底节点：状态 / 注册通道出口自查 / 生成 / 删除
+	mux.HandleFunc("/api/warp_status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, warpStatus())
+	})
+	mux.HandleFunc("/api/warp_channel", func(w http.ResponseWriter, r *http.Request) {
+		loc, ip, err := channelExitLoc()
+		if err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "查不到当前出口：" + err.Error()})
+			return
+		}
+		// IP 只给打码版，面板截图不泄露完整出口
+		masked := ip
+		if i := strings.LastIndex(ip, "."); i > 0 {
+			masked = ip[:i] + ".*"
+		} else if len(ip) > 12 {
+			masked = ip[:12] + "…"
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "loc": loc, "label": countryLabel(loc), "ip": masked, "via_proxy": userProxy() != ""})
+	})
+	mux.HandleFunc("/api/warp_register", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, 405, map[string]any{"error": "POST only"})
+			return
+		}
+		var body map[string]any
+		json.NewDecoder(r.Body).Decode(&body)
+		a, err := registerWarp(strOf(body["country"]))
+		if err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "reg_loc": a.RegLoc, "label": countryLabel(a.RegLoc),
+			"hint": "WARP 保底节点已生成并加入订阅。去客户端更新订阅，就能看到「🛡️ WARP保底」节点。"})
+	})
+	mux.HandleFunc("/api/warp_delete", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSON(w, 405, map[string]any{"error": "POST only"})
+			return
+		}
+		deleteWarp()
+		logf("WARP 保底节点已删除")
+		writeJSON(w, 200, map[string]any{"ok": true, "hint": "已删除 WARP 保底节点，更新订阅后消失。"})
+	})
+
 	mux.HandleFunc("/api/proxy", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeJSON(w, 405, map[string]any{"error": "POST only"})
@@ -390,7 +486,7 @@ func serveMain() int {
 				writeJSON(w, 200, map[string]any{"ok": false, "error": "只支持 HTTP 代理，格式如 http://127.0.0.1:7890"})
 				return
 			}
-			if strings.Contains(p, ":8765") {
+			if strings.Contains(p, fmt.Sprintf(":%d", currentPort())) {
 				writeJSON(w, 200, map[string]any{"ok": false, "error": "这是面板自己的端口，不能填"})
 				return
 			}
@@ -456,7 +552,11 @@ func serveMain() int {
 	addr := listenAddr()
 	logf("后台服务启动 -> http://%s/sub/****（密钥不记日志）", addr)
 	srv := &http.Server{Addr: addr, Handler: mux}
-	if err := serveWithTray(srv); err != nil {
+	serve := serveWithTray
+	if androidLn != nil {
+		serve = func(s *http.Server) error { return s.Serve(androidLn) }
+	}
+	if err := serve(srv); err != nil {
 		logf("服务退出：%v", err)
 		return 1
 	}
@@ -489,8 +589,15 @@ input{padding:9px;border:2px solid #dbe2f0;border-radius:9px}
 <h1>🚀 免费公益节点面板</h1>
 <p class="tip">服务在后台无窗口运行，你只管用这个页面操作。每次双击程序都会自动把全部内置源刷新一遍，本页会自动显示进度，刷新时不用等、可以先干别的。</p>
 <div id="banner"></div>
-<div id="toast" style="display:none;border-radius:12px;padding:12px 16px;margin-top:14px;font-weight:700;background:#172033;color:#fff"></div>
+<div id="toast" style="display:none;position:fixed;left:50%;transform:translateX(-50%);bottom:22px;z-index:99;max-width:92vw;border-radius:12px;padding:12px 18px;font-weight:700;background:#172033;color:#fff;box-shadow:0 8px 24px rgba(0,0,0,.35)"></div>
 <div id="ubanner" style="display:none"></div>
+<div id="termsMask" style="display:none;position:fixed;inset:0;background:rgba(10,16,32,.62);z-index:100;align-items:center;justify-content:center;padding:18px">
+<div style="background:#fff;border-radius:16px;max-width:520px;width:100%;padding:24px;box-shadow:0 18px 50px rgba(0,0,0,.35)">
+<h2 style="margin:0 0 12px">📜 使用条款</h2>
+<p class="tip" id="termsText" style="font-size:15px"></p>
+<p class="tip">点「同意并继续」即表示你已阅读并同意以上条款；不同意请关闭本页并删除本工具。</p>
+<button onclick="agreeTerms()" style="width:100%;padding:13px;font-size:16px">同意并继续</button>
+</div></div>
 <div class="card"><h2>订阅地址（v2rayN / Clash / 手机客户端通用，格式自动适配）</h2>
 <code id="sub">{{SUB}}</code>
 <button onclick="cp(currentSub(),this)">复制订阅地址</button>
@@ -498,6 +605,7 @@ input{padding:9px;border:2px solid #dbe2f0;border-radius:9px}
 <button class="gray" onclick="resetKey(this)">🔑 重置订阅密钥</button>
 <a href="/api/clash.yaml" download><button type="button" class="gray">⬇ 下载 Clash 配置文件</button></a>
 <a id="clashImport" href="#"><button type="button" id="clashImportBtn">⚡ 一键导入 Clash Verge</button></a>
+<p class="tip">🔒 不要在 VPN / 节点软件里输入账号密码：正规节点工具不会向你要账号密码，遇到要输的页面一律关掉。</p>
 <p class="tip">地址默认打码显示（录屏、截图都不会泄露），点小眼睛才显示完整地址；复制按钮复制的是完整地址。地址带访问密钥，只填你自己的客户端，别外传。点「重置订阅密钥」会生成新地址、旧地址立即作废，客户端里记得换成新地址。电脑关机或后台被停掉时，订阅更新不了，节点还能用缓存顶一阵。Clash Verge 里更新订阅报 502 之类的错时，点上面「⬇ 下载 Clash 配置文件」，在 Verge 订阅页点「新建」选「本地」导入这个文件，节点完全一样。装了 Clash Verge 的话，也可以直接点「⚡ 一键导入 Clash Verge」自动打开 Verge 导入；点了没反应说明 Verge 没装或没启动，用复制地址手动导入即可。</p></div>
 <div class="card"><h2>节点总览</h2>
 <p id="stats">加载中…</p>
@@ -510,6 +618,21 @@ input{padding:9px;border:2px solid #dbe2f0;border-radius:9px}
 <p class="tip">拉不到源时，可填你正在运行的代理再刷新，如 http://127.0.0.1:10808 或 http://127.0.0.1:7890：</p>
 <input id="px" style="width:60%" placeholder="留空 = 直连+镜像">
 <button class="gray" onclick="saveProxy()">保存代理设置</button>
+<details id="portBox" style="display:none;margin-top:10px">
+<summary style="cursor:pointer;font-weight:700">⚙️ 面板端口设置（一般不用改）</summary>
+<p class="tip" id="portTip">当前端口就是订阅地址里的数字。默认 8765 被别的程序占用时，App 会自动换一个空闲端口并记住，不用你管。想自己指定就填一个 1024–65535 的数字保存，关掉 App 重新打开生效；生效后订阅地址会变，记得去客户端换成面板里新的。</p>
+<input id="portIn" type="number" min="1024" max="65535" style="width:140px" placeholder="如 8765">
+<button class="gray" onclick="savePort()">保存端口</button>
+</details>
+</div>
+<div class="card"><h2>🛡️ WARP 保底节点（自生成）</h2>
+<p class="tip" id="warpStatus">加载中…</p>
+<p class="tip">外部节点源全挂时，订阅里永远有这条自己生成的 WARP 节点（WireGuard，常用 DNS 已全部配上）。密钥只存在你自己设备上，订阅地址里含密钥、别外传。</p>
+<p class="tip">出口国家由 Cloudflare 按你实际接入地分配，选不了（已实测：借别国节点注册，断开后出口会被拉回本国）。点生成报错时，先在客户端连个能用的节点、把本地端口填到上面代理设置再生成——注册那一下经那个节点，生成完流量只走 WARP。</p>
+<button onclick="warpRegister(this)">⚡ 生成 WARP 保底节点</button>
+<button class="gray" onclick="warpChannel(this)">查注册通道出口</button>
+<button class="gray" onclick="warpDelete(this)">删除保底节点</button>
+<p class="tip" id="warpMsg"></p>
 </div>
 <div class="card"><h2>外部公共源（自动测活后保留）</h2><div id="extlist">加载中…</div></div>
 <div class="card"><h2>自定义源（自己添加的订阅 / 节点列表）</h2>
@@ -537,11 +660,13 @@ input{padding:9px;border:2px solid #dbe2f0;border-radius:9px}
 </div>
 </div>
 <p class="tip">怎么用：v2rayN 里「订阅 → 添加订阅分组」粘贴上面的地址，更新订阅即可，客户端会定时自己来拉新节点。手机和电脑连同一个 WiFi 时，手机客户端也能填这个地址（把地址里的 127.0.0.1 换成电脑的局域网 IP 不行，本服务只监听本机；手机使用请看说明里的办法）。后台每 3 小时还会自动刷新全部源。</p>
+<p class="tip">使用条款：本工具仅供学习交流，下载后请于 24 小时内删除，不得用于任何违法用途，使用后果由使用者自行承担。</p>
 </div>
 <script>
 let NODES=[], wasBusy=false;
 let SUBFULL='{{SUB}}', eyeOn=false;
 const IS_ANDROID_APP=navigator.userAgent.indexOf('FreeNodePanel-Android')>=0;
+if(IS_ANDROID_APP){let pb=document.getElementById('portBox');if(pb){pb.style.display='block';let pi=document.getElementById('portIn');if(pi&&location.port)pi.value=location.port}}
 const IMPORT_SCHEME=IS_ANDROID_APP?'flclash://':'clash://';
 const IMPORT_LABEL=IS_ANDROID_APP?'⚡ 一键导入 FlClash':'⚡ 一键导入 Clash Verge';
 function maskSub(u){let i=u.lastIndexOf('/sub/');return i<0?u:u.slice(0,i+5)+'••••••••••••'}
@@ -566,6 +691,14 @@ function resetKey(btn){armBtn(btn,'再点一次确认重置',function(){fetch('/
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function cp(t,btn){navigator.clipboard.writeText(t).then(()=>{let o=btn.innerText;btn.innerText='已复制';setTimeout(()=>btn.innerText=o,1200)})}
 function post(u){fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(()=>setTimeout(refresh,600))}
+function savePort(){let v=parseInt(document.getElementById('portIn').value,10);if(!v){showMsg('先填一个端口数字');return}fetch('/api/port',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({port:v})}).then(r=>r.json()).then(j=>showMsg(j.hint||j.error||'已保存')).catch(()=>showMsg('保存失败，请重试'))}
+function agreeTerms(){fetch('/api/terms_agree',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.json()).then(j=>{if(j.ok){document.getElementById('termsMask').style.display='none'}else{showMsg(j.error||'保存失败，请重试')}}).catch(()=>showMsg('保存失败，请重试'))}
+fetch('/api/terms').then(r=>r.json()).then(j=>{if(!j.agreed){document.getElementById('termsText').innerText=j.text;document.getElementById('termsMask').style.display='flex'}}).catch(()=>{});
+function warpRefresh(){fetch('/api/warp_status').then(r=>r.json()).then(j=>{let el=document.getElementById('warpStatus');if(!el)return;el.innerText=j.exists?('✅ 已生成：'+j.nodes+' 条保底节点在订阅里'+(j.reg_loc?('，注册通道出口 '+j.reg_loc_label+'（'+j.reg_loc+'）'):'')+'，生成于 '+j.created_at+'。重新生成会换新账号、旧节点作废。'):'还没生成。点下面按钮生成一条，源全挂也不怕没节点。'}).catch(()=>{})}
+function warpChannel(btn){let el=document.getElementById('warpMsg');el.innerText='正在查当前注册通道出口…';fetch('/api/warp_channel').then(r=>r.json()).then(j=>{el.innerText=j.ok?('当前注册通道出口：'+j.label+'（'+j.loc+'，'+j.ip+'）'+(j.via_proxy?'，经你填的代理':'，直连没走代理')+'。国家对了就点生成。'):('查不到：'+j.error)}).catch(()=>{el.innerText='查询失败，检查网络/代理设置'})}
+function warpRegister(btn){armBtn(btn,'再点一次确认生成（旧的作废）',function(){let el=document.getElementById('warpMsg');el.innerText='正在向 Cloudflare 注册…';fetch('/api/warp_register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({country:''})}).then(r=>r.json()).then(j=>{el.innerText=j.ok?j.hint:('生成失败：'+j.error);warpRefresh();refresh()}).catch(()=>{el.innerText='生成失败，请重试'})})}
+function warpDelete(btn){armBtn(btn,'再点一次确认删除',function(){fetch('/api/warp_delete',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.json()).then(j=>{document.getElementById('warpMsg').innerText=j.hint||'已删除';warpRefresh();refresh()}).catch(()=>{})})}
+warpRefresh();
 function saveProxy(){fetch('/api/proxy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({proxy:document.getElementById('px').value})}).then(r=>r.json()).then(j=>showMsg(j.hint||j.error||'已保存'))}
 function copyDiag(btn){fetch('/api/diag').then(r=>r.json()).then(j=>{cp(j.text,btn)}).catch(()=>showMsg('获取诊断信息失败，请刷新页面重试'))}
 function shutdownSvc(btn){armBtn(btn,'再点一次确认退出',function(){fetch('/api/shutdown',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(()=>{document.body.innerHTML='<div style="max-width:640px;margin:90px auto;text-align:center"><h2>后台服务已退出</h2><p class="tip">右下角托盘图标会随之消失。想再用时，双击「免费公益节点面板.exe」即可。</p></div>'}).catch(()=>{})})}
